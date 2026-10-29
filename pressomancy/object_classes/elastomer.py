@@ -39,6 +39,18 @@ class Elastomer(metaclass=Simulation_Object):
     `config['sigma']` is the beads' LJ sigma; a bead's contact diameter is
     ``WCA_CONTACT_FACTOR * sigma``. `size` must stay None: the Elastomer lays itself out in
     `box_E` and has no placement sphere (see `size` in `ObjectConfigParams`).
+
+    `config['substrate_epsilon']` is the WCA epsilon of the substrate against every network-bead
+    ('real') type, the pair ``(part_types['substrate'], <real type>)``. The Elastomer owns it:
+    ``create_substrate`` applies it on every placement (``set_object``, so a ``load_from_src`` or
+    checkpoint restore that places the Elastomer again gets the configured value), with either
+    substrate geometry; ``mix_elastomer_stuff`` softens it to ``wall_epsilon`` for the mixing run
+    and puts it back. The substrate is a hard wall, hence a large value: a bead in contact sits
+    at the WCA minimum, whose curvature is ``57 epsilon / sigma_sw**2`` (``sigma_sw`` the pair's
+    sigma), so it oscillates at ``omega = sqrt(57 epsilon / m)`` for ``sigma_sw = 1``, and
+    velocity-Verlet needs ``omega * dt < 2``: a larger epsilon needs a smaller time step (1e2 at
+    dt 1e-2 gives omega * dt = 0.8; 1e6 needs dt below 2.5e-4). The MAE-BoS runs use 1e2, the
+    default.
     '''
     required_features=['DIPOLES', 'EXTERNAL_FORCES', 'ROTATION']
     simulation_type=SimulationType('elastomer', 98)
@@ -53,7 +65,8 @@ class Elastomer(metaclass=Simulation_Object):
         max_bonds= 6,
         seed= None,
         size= None,
-        sigma= 1
+        sigma= 1,
+        substrate_epsilon= 1e2
         )
 
     _substrate_size = 1.
@@ -344,12 +357,12 @@ class Elastomer(metaclass=Simulation_Object):
         prior ``time_step`` — even if the run raises.
 
         The substrate/real WCA epsilon set up by ``create_substrate``
-        (``create_substrate_part`` or ``create_substrate_wall``) is
-        temporarily softened to ``wall_epsilon`` for every 'real'
-        monomer type — sigma is left untouched, so the equilibrium contact
-        distance doesn't change, only how hard the substrate pushes back
-        — and the original epsilon is restored in the same ``finally`` block
-        , even if the run raises.
+        (``create_substrate_part`` or ``create_substrate_wall``,
+        ``config['substrate_epsilon']``) is temporarily softened to
+        ``wall_epsilon`` for every 'real' monomer type — sigma is left
+        untouched, so the equilibrium contact distance doesn't change, only
+        how hard the substrate pushes back — and the original epsilon is
+        restored in the same ``finally`` block, even if the run raises.
 
         :param n_iter: int (=100) | number of integrator steps to run
         :param time_step: float (=0.001) | time step to use during mixing
@@ -812,8 +825,9 @@ class Elastomer(metaclass=Simulation_Object):
         """
         Builds an explicit, fixed, sub-monomer-sized 'substrate' particle
         lattice covering the x/y footprint of the box at z=substrate_radius,
-        and sets a strongly-repulsive WCA interaction between it and every
-        'real' monomer type so monomers can't sink through it.
+        and sets a WCA interaction of epsilon ``config['substrate_epsilon']``
+        (a hard wall, see the class docstring) between it and every 'real'
+        monomer type so monomers can't sink through it.
 
         :return: None
         """
@@ -835,7 +849,8 @@ class Elastomer(metaclass=Simulation_Object):
         for key, typ in self.part_types.items():
             if "real" in key:
                 sigma = self.params['sigma'] / 2 + substrate_sigma_half
-                self.sys.non_bonded_inter[self.part_types['substrate'], typ].wca.set_params(epsilon=1e6, sigma=sigma)
+                self.sys.non_bonded_inter[self.part_types['substrate'], typ].wca.set_params(
+                    epsilon=self.params['substrate_epsilon'], sigma=sigma)
 
     def remove_substrate_part(self):
         """
@@ -856,13 +871,15 @@ class Elastomer(metaclass=Simulation_Object):
     def create_substrate_wall(self):
         """
         Creates an implicit substrate as a bottom WCA wall constraint (see
-        :func:`pressomancy.geometry.add_box_constraints_func`)
-        against every 'real' monomer type.
+        :func:`pressomancy.geometry.add_box_constraints_func`) of epsilon
+        ``config['substrate_epsilon']`` against every 'real' monomer type.
 
         :return: None
         """
         types_M = tuple(typ for key, typ in self.part_types.items() if "real" in key)
-        wall_constraints = add_box_constraints_func(bottom=self._substrate_size, wall_type=self.part_types['substrate'], inter='wca', types_=types_M, sys=self.sys)
+        wall_constraints = add_box_constraints_func(bottom=self._substrate_size, wall_type=self.part_types['substrate'],
+                                                    wall_epsilon=self.params['substrate_epsilon'], inter='wca',
+                                                    types_=types_M, sys=self.sys)
         self.substrate = wall_constraints[0]
 
     def remove_substrate_wall(self):

@@ -51,17 +51,51 @@ class ElastomerTest(BaseTestCase):
     sigma = part_size / WCA_CONTACT_FACTOR
     conf_magn = PointDipolePermanent.config.specify(dipm=1., espresso_handle=sim_inst.sys)
 
-    def _elastomer(self, n_parts=10, associated=True):
-        """A stored and placed Elastomer in box_E, its beads PointDipolePermanent children if `associated`."""
+    def _elastomer(self, n_parts=10, associated=True, **config):
+        """A stored and placed Elastomer in box_E, its beads PointDipolePermanent children if `associated`;
+        `config` overrides go into its config."""
         mag_part = [PointDipolePermanent(config=self.conf_magn) for _ in range(n_parts)] if associated else None
         instance = Elastomer(config=Elastomer.config.specify(
             box_E=self.box_E, n_parts=n_parts, sigma=self.sigma, espresso_handle=sim_inst.sys,
-            seed=sim_inst.seed, associated_objects=mag_part))
+            seed=sim_inst.seed, associated_objects=mag_part, **config))
         if associated:
             sim_inst.store_objects(mag_part)
         sim_inst.store_objects([instance])
         sim_inst.set_objects([instance])
         return instance
+
+    @staticmethod
+    def _substrate_epsilon():
+        """The live WCA epsilon of the substrate/real pair."""
+        return float(sim_inst.sys.non_bonded_inter[sim_inst.part_types['substrate'],
+                                                   sim_inst.part_types['real']].wca.epsilon)
+
+    def test_substrate_epsilon_is_the_config_value(self):
+        """The substrate/real WCA epsilon is config['substrate_epsilon'], 1e2 by default, with either
+        substrate geometry (there is no built-in value: it used to be 1e6 regardless of the config)."""
+        instance = self._elastomer(associated=False)
+        self.assertEqual(instance.params['substrate_epsilon'], 1e2)
+        self.assertEqual(self._substrate_epsilon(), 1e2)
+
+        BaseTestCase.cleanup(self.box_dim)
+        instance = self._elastomer(associated=False, substrate_epsilon=3.5)
+        self.assertEqual(self._substrate_epsilon(), 3.5)
+        instance.remove_substrate()   # deactivates the pair
+        self.assertEqual(self._substrate_epsilon(), 0.)
+        instance.create_substrate(geometry="wall")
+        self.assertEqual(self._substrate_epsilon(), 3.5)
+
+    def test_substrate_epsilon_survives_a_second_placement(self):
+        """Placing the Elastomer again (what a restart does) applies the configured epsilon again."""
+        instance = self._elastomer(associated=False, substrate_epsilon=3.5)
+        self.assertEqual(self._substrate_epsilon(), 3.5)
+        instance.remove_substrate()   # delete_owned_parts leaves self.substrate set, so remove it first
+        instance.delete_owned_parts()
+        self.assertEqual(len(sim_inst.sys.part), 0)
+        self.assertEqual(self._substrate_epsilon(), 0.)
+        sim_inst.set_objects([instance])
+        self.assertEqual(len(instance.network_beads()), 10)
+        self.assertEqual(self._substrate_epsilon(), 3.5)
 
     @staticmethod
     def _network_bonds(instance):
