@@ -66,6 +66,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
+from pressomancy import provenance
 from pressomancy.io.bonds import write_bonds, verify_bond_params, check_bond_count
 from pressomancy.io.read import (LAYOUT, _TIMELINE, _TIME_RTOL, _require_layout, attr_name,
                                  element_name, open_output, stored_steps, superblock_version)
@@ -305,12 +306,11 @@ class H5Writer:
                 h5md_group.attrs["version"] = np.array([1, 1], dtype=np.int32)
                 h5md_group.require_group("author").attrs.update({"name": self.author_name,
                                                                  "email": self.author_email})
-                from pressomancy.infra import get_repo_context, get_submission_creator_info  # local: keeps `import pressomancy.io` espresso-free for readers
-                creator_name, creator_version = get_submission_creator_info()
+                creator_name, creator_version = provenance.get_submission_creator_info()
                 h5md_group.require_group("creator").attrs.update({"name": creator_name,
                                                                   "version": creator_version})
                 pressomancy_group = h5_file.require_group("parameters/pressomancy")
-                pressomancy_group.attrs["version"] = get_repo_context(Path(__file__).resolve())[1]
+                pressomancy_group.attrs["version"] = provenance.get_repo_context(Path(__file__).resolve())[1]
                 pressomancy_group.attrs["layout"] = LAYOUT
                 part_types_group = pressomancy_group.require_group("part_types")
                 for key, value in self.part_types.items():

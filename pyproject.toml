@@ -42,4 +42,5 @@ Documentation = "https://stekajack.github.io/pressomancy/"
 exclude = ["test", "test.*", "samples", "samples.*", "tools", "tools.*"]
 
 [tool.setuptools.package-data]
-pressomancy = ["resources/*.txt", "resources/*.py"]
+# _repo_context.json: the git context baked in by provenance.write_repo_context (production image only)
+pressomancy = ["resources/*.txt", "resources/*.py", "_repo_context.json"]
