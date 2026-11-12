@@ -27,7 +27,7 @@ source file, python-style negatives allowed), ``step`` (a stored *step value*)
 and ``time`` (a stored simulation time). All ``None`` selects the last frame.
 Each given selector is resolved to a frame index; when more than one is given
 they must resolve to the same frame or ``ValueError`` is raised. ``time`` matches
-the nearest stored time within a relative tolerance of _POS_ATOL=1e-6
+the nearest stored time within a relative tolerance of _TIME_RTOL=1e-6
 (:func:`pressomancy.io.read.frame_of_time`) and raises ``KeyError`` otherwise. A
 frame index and a step value are different numbers: frames are written every
 ``save_h5_each`` steps and a chained run keeps counting.
@@ -644,7 +644,8 @@ class H5Init:
 
         Before anything is attached the mapping is cross-checked: the source
         ``pos`` of every zipped pair (at the selected frame) must equal the
-        local particle's ``pos`` within ``_POS_ATOL``=1e-6, which catches an object
+        local particle's ``pos`` within ``_POS_ATOL``=1e-6 plus float32 eps times its
+        magnitude (the trajectory preset stores positions as float32), which catches an object
         tree built in a different order than the source's (see the module docstring).
 
         One live bond handle is registered per distinct ``(bond class, parameters)``
@@ -739,12 +740,16 @@ class H5Init:
             local_pos = dict(zip(sorted_ids, np.asarray(self.sys.part.by_ids(sorted_ids).pos, dtype=float)))
             for loc_obj, src_ids, loc_ids, src_pos in zipped:
                 for src_id, loc_id, pos in zip(src_ids, loc_ids, src_pos):
-                    if not np.allclose(pos, local_pos[loc_id], atol=_POS_ATOL, rtol=0.0):
+                    # Positions are stored as float32: half an ulp of |x| (1.9e-6 at 32 <= |x| < 64)
+                    # exceeds _POS_ATOL, so the tolerance scales with |x|.
+                    if not np.allclose(pos, local_pos[loc_id], atol=_POS_ATOL,
+                                       rtol=np.finfo(np.float32).eps):
                         raise ValueError(
                             f"set_bonds_from_src: {group_name}[{loc_obj.who_am_i}]: source particle "
                             f"{src_id} at {pos.tolist()} is zipped with local particle {loc_id} at "
                             f"{local_pos[loc_id].tolist()} (frame {frame}); the positions differ by "
-                            f"more than {_POS_ATOL}. The local object tree must be built in the same "
+                            f"more than {_POS_ATOL} + float32 eps ({np.finfo(np.float32).eps}) * |x|. "
+                            "The local object tree must be built in the same "
                             "order as the source's, and placed from the same frame.")
 
             # --- collect and validate the stored links (nothing touched yet) -------------
