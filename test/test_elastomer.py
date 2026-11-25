@@ -1,4 +1,6 @@
 import signal
+import espressomd.constraints
+import espressomd.shapes
 from pressomancy.simulation import Elastomer, PointDipolePermanent
 from pressomancy.geometry import WCA_CONTACT_FACTOR
 from .create_system import sim_inst, BaseTestCase
@@ -84,6 +86,27 @@ class ElastomerTest(BaseTestCase):
         self.assertEqual(self._substrate_epsilon(), 0.)
         instance.create_substrate(geometry="wall")
         self.assertEqual(self._substrate_epsilon(), 3.5)
+
+    def test_wall_substrate_is_one_bottom_wall(self):
+        """The wall substrate is exactly one Wall constraint, normal +z at _substrate_size (no x/y/top walls,
+        which would sit on the folded particles of the periodic box)."""
+        def walls():
+            return [c for c in sim_inst.sys.constraints
+                    if isinstance(c, espressomd.constraints.ShapeBasedConstraint)]
+
+        instance = self._elastomer(associated=False)
+        instance.remove_substrate()
+        self.assertEqual(walls(), [])
+        instance.create_substrate(geometry="wall")
+        found = walls()
+        self.assertEqual(len(found), 1)
+        self.assertIsInstance(found[0].shape, espressomd.shapes.Wall)
+        np.testing.assert_allclose(np.copy(found[0].shape.normal), (0, 0, 1))
+        self.assertAlmostEqual(found[0].shape.dist, instance._substrate_size)
+        self.assertEqual(instance.substrate, found[0])
+        instance.remove_substrate(geometry="wall")
+        self.assertEqual(walls(), [])
+        self.assertIsNone(instance.substrate)
 
     def test_substrate_epsilon_survives_a_second_placement(self):
         """Placing the Elastomer again (what a restart does) applies the configured epsilon again."""

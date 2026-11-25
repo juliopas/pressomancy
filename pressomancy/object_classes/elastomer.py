@@ -879,7 +879,7 @@ class Elastomer(metaclass=Simulation_Object):
         types_M = tuple(typ for key, typ in self.part_types.items() if "real" in key)
         wall_constraints = add_box_constraints_func(bottom=self._substrate_size, wall_type=self.part_types['substrate'],
                                                     wall_epsilon=self.params['substrate_epsilon'], inter='wca',
-                                                    types_=types_M, sys=self.sys)
+                                                    types_=types_M, sides=['bottom'], sys=self.sys)
         self.substrate = wall_constraints[0]
 
     def remove_substrate_wall(self):
