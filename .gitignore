@@ -4,6 +4,7 @@ tests.ipynb
 .vscode
 technical_description.txt
 .coverage
+.DS_Store
 doc/sphinx/build
 # baked by provenance.write_repo_context for an image without .git; never in a checkout
 pressomancy/_repo_context.json

@@ -1,6 +1,7 @@
 import signal
 import espressomd.constraints
 import espressomd.shapes
+import warnings
 from pressomancy.simulation import Elastomer, PointDipolePermanent
 from pressomancy.geometry import WCA_CONTACT_FACTOR
 from .create_system import sim_inst, BaseTestCase
@@ -170,6 +171,37 @@ class ElastomerTest(BaseTestCase):
                 self.assertGreaterEqual(min(k), instance.params['bond_K_lims'][0])
                 self.assertLessEqual(max(k), instance.params['bond_K_lims'][1])
 
+    def _cure_three_beads(self, periodicity):
+        """Cure (with the substrate) three beads on a system of the given periodicity: a-b are 2 apart directly;
+        c is 7 from b and 9 from a directly, but 3 and 1 through the x face. Returns (a, b, c, bond pairs, warnings)."""
+        self.addCleanup(setattr, sim_inst.sys, "periodicity", [bool(x) for x in sim_inst.sys.periodicity])
+        instance = self._elastomer(n_parts=3, associated=False)
+        a, b, c = instance.type_part_dict["real"]
+        for part, pos in zip((a, b, c), ([0.5, 1.5, 2.], [2.5, 1.5, 2.], [9.5, 1.5, 2.])):
+            part.pos = pos
+        sim_inst.sys.periodicity = periodicity
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            instance.cure_elastomer()
+        bonds, _ = self._network_bonds(instance)
+        # bonding switches z periodicity off only while it runs
+        np.testing.assert_array_equal(np.copy(sim_inst.sys.periodicity), periodicity)
+        return a, b, c, {frozenset((hndl.id, partner.id)) for _, hndl, partner in bonds}, [str(w.message) for w in caught]
+
+    def test_cure_keeps_open_xy_faces_open(self):
+        """Curing with a substrate on a system without x/y periodicity bonds by direct distance only:
+        no bond reaches across a face to a minimum image (only z is switched off while bonding)."""
+        a, b, c, pairs, caught = self._cure_three_beads([False, False, False])
+        self.assertEqual(pairs, {frozenset((a.id, b.id))})
+        # c has no partner within bond_cutoff: the retry leaves it lonely and says so
+        self.assertTrue(any("hold no bond at all" in m for m in caught), caught)
+
+    def test_cure_bonds_through_periodic_xy_faces(self):
+        """On a fully periodic system the same three beads bond by minimum image: c, 3 and 1 from b and a
+        through the x face, bonds to both (max_bonds is 6)."""
+        a, b, c, pairs, caught = self._cure_three_beads([True, True, True])
+        self.assertEqual(pairs, {frozenset((a.id, b.id)), frozenset((a.id, c.id)), frozenset((b.id, c.id))})
+
     def test_thermostat_state_is_preserved(self):
         """The mixing run and the snapshot/restore pair hand the thermostat back as it was."""
         instance = self._elastomer()
@@ -284,6 +316,42 @@ class ElastomerTest(BaseTestCase):
         signal.alarm(10)  # the loop returns to Python every chunk, so the alarm can interrupt a hang
         with self.assertRaisesRegex(RuntimeError, "residual force"):
             instance.relax_overlaps()
+
+    def test_mixing_without_substrate_has_no_walls(self):
+        """Without a substrate the mixing adds no walls: a bead driven down crosses the z face of the periodic box."""
+        instance = self._elastomer(associated=False)
+        instance.remove_substrate()
+        sim_inst.set_steric(("real",), sigma=self.sigma)
+        # the lowest bead, pulled straight down: nothing below it, and the bottom wall (z = 1) would stop it
+        # at one contact radius above that; Langevin drift F / gamma = 2 per time unit for 2 time units
+        lowest = min(instance.network_beads(), key=lambda hndl: hndl.pos[2])
+        lowest.ext_force = [0., 0., -20.]
+        instance.mix_elastomer_stuff(n_iter=200, time_step=0.01, gamma=10)
+        self.assertEqual(len(sim_inst.sys.constraints), 0)
+        self.assertLess(lowest.pos[2], 0.)  # unfolded: below the z face
+
+    def test_relax_overlaps_without_substrate_has_no_walls(self):
+        """Without a substrate relax_overlaps adds no walls and makes no gap test: an overlap through the z face
+        of the periodic box relaxes, from a bead the bottom wall would reject, and both gaps are None."""
+        instance = self._elastomer(associated=False)
+        instance.remove_substrate()
+        sim_inst.set_steric(("real",), sigma=self.sigma)
+        # the highest bead lifted to the box top (z 8.5, clear of the others), the lowest one put 0.85 bead
+        # above its periodic z image: at z 0.35, below the bottom wall (z = 1) and 1.15 deeper than the
+        # wall plane (the gap test's 'too overlapped')
+        lowest = min(instance.network_beads(), key=lambda hndl: hndl.pos[2])
+        highest = max(instance.network_beads(), key=lambda hndl: hndl.pos[2])
+        highest.pos = [highest.pos[0], highest.pos[1], self.box_dim[2] - self.part_size / 2]
+        lowest.pos = [highest.pos[0], highest.pos[1], highest.pos[2] + 0.85 * self.part_size - self.box_dim[2]]
+        self.assertLess(lowest.pos[2], instance._substrate_size)
+
+        result = instance.relax_overlaps()
+
+        self.assertEqual(len(sim_inst.sys.constraints), 0)
+        self.assertTrue(result["converged"])
+        self.assertGreater(result["max_f_before"], 10.)   # a real overlap, relaxed below f_max
+        self.assertIsNone(result["gap_before"])
+        self.assertIsNone(result["gap_after"])
 
     def test_bond_arguments_are_validated(self):
         """random_harmonic_bonds refuses a negative r_cut, an r_cut inside r_catch and a single bond_k."""
