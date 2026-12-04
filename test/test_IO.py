@@ -70,7 +70,7 @@ class CommonH5DataSelectorTests:
         if hasattr(cls, "observable_name"):
             cls.observable_value = np.zeros(3, dtype=np.float64)
             cls.observable_values = []
-        with patch("pressomancy.infra.get_submission_creator_info", return_value=(cls.runner_script, cls.runner_script_repo)), patch("pressomancy.infra.get_repo_context", return_value=(cls.lib_path, cls.library_vers)):
+        with patch("pressomancy.provenance.get_submission_creator_info", return_value=(cls.runner_script, cls.runner_script_repo)), patch("pressomancy.provenance.get_repo_context", return_value=(cls.lib_path, cls.library_vers)):
             sim_inst.inscribe_part_group_to_h5(group_type=cls.group_types, h5_data_path=cls.h5_filename)
             if hasattr(cls, "observable_name"):
                 sim_inst.inscribe_observable_group_to_h5(
@@ -1090,6 +1090,49 @@ class SourceBondRestoreTest(SourceFixture):
                 self.assertEqual(len(sim_inst.sys.part), n_particles)
                 self.assertEqual(self.n_live_links(), 0)
                 self.assertEqual(self.n_registered_bonds(), registered_before)
+
+    def test_the_position_cross_check_allows_float32_storage_rounding(self):
+        """A float32-stored source position at 32 <= |x| < 64 legitimately differs from the float64 local one by up
+        to half an ulp (1.9e-6 > _POS_ATOL): the bonds restore. A genuine 1e-5 mismatch at the same x still raises.
+
+        Found on the production set (N 24000, box L 34.73): a substrate bead at the x used here."""
+        x_local = 32.24523657209754
+        x_stored = float(np.float32(x_local))       # 32.245235443115234
+        self.assertGreater(abs(x_local - x_stored), 1e-6, msg="the case an atol-only check refuses")
+        self.box_dim = (48., 48., 48.)      # x near 32 and a filament (size 8) around it stay unfolded
+        self.rebuild()
+        filaments = self.build_filaments(bonded=True)
+        n_links = self.n_live_links()
+        self.assertGreater(n_links, 0, msg="fixture built no bonds")
+        target = min(filaments[0].type_part_dict['real'], key=lambda p: p.id)
+        shift = np.array([x_local - target.pos[0], 0., 0.])
+        for part in sim_inst.sys.part.all():
+            part.pos = part.pos + shift
+        target.pos = np.array([x_local, target.pos[1], target.pos[2]])
+        sim_inst.io_dict['properties'] = [(name, dim, np.float32 if name == 'pos' else dtype)
+                                          for name, dim, dtype in self.SOURCE_PROPERTIES]
+        path = self.write_source("float32_pos.h5", bonds=True)
+        with h5py.File(path, "r") as h5_file:
+            stored = h5_file[f"particles/Filament/{element_name('pos')}/value"]
+            self.assertEqual(stored.dtype, np.float32)
+            self.assertIn(x_stored, np.asarray(stored[-1, :, 0], dtype=float).tolist())
+
+        # Placed from the file (float32 values), then the target moved back to its float64 x.
+        self.rebuild()
+        filaments = self.build_filaments(place=False)
+        sim_inst.load_from_src(filaments, path, src_to_loc={('real', 'real'): []}, place_from=['real'])
+        target = next(part for part in sim_inst.sys.part.all() if part.pos[0] == x_stored)
+        sim_inst._h5_init.set_init_src(path, place_from=['real'], src_to_loc={('real', 'real'): []})
+
+        target.pos = np.array([x_stored + 1e-5, target.pos[1], target.pos[2]])
+        with self.assertRaises(ValueError) as ctx:
+            sim_inst._h5_init.set_bonds_from_src(filaments)
+        self.assertIn("positions differ", str(ctx.exception))
+        self.assertEqual(self.n_live_links(), 0)
+
+        target.pos = np.array([x_local, target.pos[1], target.pos[2]])
+        self.assertEqual(sim_inst._h5_init.set_bonds_from_src(filaments), n_links)
+        self.assertEqual(self.n_live_links(), n_links)
 
     @unittest.skipIf(not all(api_agnostic_feature_check(f) for f in _SM_FEATURES),
                      f"needs espresso features {_SM_FEATURES}")

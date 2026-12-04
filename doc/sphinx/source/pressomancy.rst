@@ -37,6 +37,14 @@ pressomancy.magnetodynamics module
    :undoc-members:
    :show-inheritance:
 
+pressomancy.provenance module
+-----------------------------
+
+.. automodule:: pressomancy.provenance
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 pressomancy.simulation module
 -----------------------------
 
